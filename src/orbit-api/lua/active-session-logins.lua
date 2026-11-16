@@ -1,26 +1,34 @@
--- Return unique logins that have at least one non-expired session metadata key.
--- The SCAN loop runs inside Redis so the read is one atomic script operation.
+-- Return active session IDs, user IDs, logins and remaining TTL.
 local cursor = '0'
-local active_logins = {}
-local pattern = ARGV[1]
+local result = {}
+local prefix = 'orbit:session:'
+local suffix = ':login'
+local pattern = ARGV[1] or (prefix .. '*' .. suffix)
 local count = tonumber(ARGV[2]) or 100
 
 repeat
   local page = redis.call('SCAN', cursor, 'MATCH', pattern, 'COUNT', count)
   cursor = page[1]
 
-  for _, key in ipairs(page[2]) do
-    local login = redis.call('GET', key)
+  for _, login_key in ipairs(page[2]) do
+    local login = redis.call('GET', login_key)
     if login then
-      active_logins[login] = true
+      local session_id_start = string.len(prefix) + 1
+      local session_id_end = -string.len(suffix) - 1
+      local session_id = string.sub(login_key, session_id_start, session_id_end)
+      local session_key = prefix .. session_id
+      local user_id = redis.call('GET', session_key)
+      local ttl = redis.call('TTL', session_key)
+
+      if user_id and ttl > 0 then
+        table.insert(result, { session_id, user_id, login, ttl })
+      end
     end
   end
 until cursor == '0'
 
-local result = {}
-for login in pairs(active_logins) do
-  table.insert(result, login)
-end
+table.sort(result, function(first, second)
+  return first[1] < second[1]
+end)
 
-table.sort(result)
 return result

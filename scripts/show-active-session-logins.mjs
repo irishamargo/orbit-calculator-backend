@@ -16,13 +16,22 @@ const redis = new Redis({
 
 try {
   await redis.connect();
-  const logins = await redis.eval(
+  const result = await redis.eval(
     script,
     0,
     'orbit:session:*:login',
     '100',
   );
-  console.log('Логины с активными сессиями:', logins);
+  const sessions = Array.isArray(result)
+    ? result.map(([sessionId, userId, login, ttlSeconds]) => ({
+        sessionId: String(sessionId).slice(0, 8) + '…',
+        userId: Number(userId),
+        login: String(login),
+        ttlSeconds: Number(ttlSeconds),
+      }))
+    : [];
+
+  console.log('Активные сессии и пользователи:', sessions);
 } finally {
   redis.disconnect();
 }
