@@ -1,32 +1,51 @@
 import { Type } from 'class-transformer';
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiPropertyOptional } from '@nestjs/swagger';
 import {
+  IsOptional,
   IsNumber,
   IsString,
   Max,
   MaxLength,
   Min,
-  MinLength,
 } from 'class-validator';
 
 export class PublishOrbitTypeDto {
-  @ApiProperty({ example: 'Орбита для наблюдения Земли', maxLength: 2000 })
+  @ApiPropertyOptional({
+    type: String,
+    example: 'Орбита для наблюдения Земли',
+    maxLength: 2000,
+    nullable: true,
+  })
+  @IsOptional()
   @IsString()
-  @MinLength(1)
   @MaxLength(2000)
-  description: string;
+  description?: string | null;
 
-  @ApiProperty({ example: 550, minimum: 0, maximum: 40000 })
+  @ApiPropertyOptional({
+    type: Number,
+    example: 550,
+    minimum: 0,
+    maximum: 40000,
+    nullable: true,
+  })
   @Type(() => Number)
+  @IsOptional()
   @IsNumber()
   @Min(0)
   @Max(40000)
-  height: number;
+  height?: number | null;
 
-  @ApiProperty({ example: 51.6, minimum: 0, maximum: 180 })
+  @ApiPropertyOptional({
+    type: Number,
+    example: 51.6,
+    minimum: 0,
+    maximum: 180,
+    nullable: true,
+  })
   @Type(() => Number)
+  @IsOptional()
   @IsNumber()
   @Min(0)
   @Max(180)
-  inclination: number;
+  inclination?: number | null;
 }

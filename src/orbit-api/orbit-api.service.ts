@@ -5,7 +5,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { plainToInstance } from 'class-transformer';
-import { LessThanOrEqual, MoreThan, Repository } from 'typeorm';
+import { IsNull, LessThanOrEqual, MoreThan, Repository } from 'typeorm';
 
 import { OrbitTypeLike } from '../orbit-type/entities/orbit-type-like.entity.js';
 import { OrbitTypeEntity } from '../orbit-type/entities/orbit-type.entity.js';
@@ -40,7 +40,10 @@ export class OrbitApiService {
   async getPublishedList(query: OrbitTypeListQueryDto, currentUserId?: number) {
     const maxHeight = query.maxHeight ?? MAX_ORBIT_TYPE_HEIGHT;
     const orbitTypes = await this.orbitTypes.find({
-      where: { status: 'Опубликован', height: LessThanOrEqual(maxHeight) },
+      where: [
+        { status: 'Опубликован', height: LessThanOrEqual(maxHeight) },
+        { status: 'Опубликован', height: IsNull() },
+      ],
       relations: { likes: true },
       order: { id: 'ASC' },
     });
@@ -119,13 +122,9 @@ export class OrbitApiService {
     });
     if (!draft) throw new NotFoundException('Черновик не найден');
 
-    const description = input.description.trim();
-    if (!description)
-      throw new BadRequestException('Описание не может быть пустым');
-
-    draft.description = description;
-    draft.height = input.height;
-    draft.inclination = input.inclination;
+    draft.description = input.description?.trim() || null;
+    draft.height = input.height ?? null;
+    draft.inclination = input.inclination ?? null;
     draft.status = 'Опубликован';
     draft.formedAt = new Date();
 
