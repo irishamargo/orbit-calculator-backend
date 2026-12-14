@@ -5,7 +5,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { plainToInstance } from 'class-transformer';
-import { LessThanOrEqual, MoreThan, Repository } from 'typeorm';
+import { LessThanOrEqual, Repository } from 'typeorm';
 
 import { OrbitTypeLike } from '../orbit-type/entities/orbit-type-like.entity.js';
 import { OrbitTypeEntity } from '../orbit-type/entities/orbit-type.entity.js';
@@ -22,8 +22,17 @@ import {
   OrbitTypeListQueryDto,
 } from './dto/orbit-type-feed-query.dto.js';
 import { OrbitTypeResponseDto } from './dto/orbit-type-response.dto.js';
+import { OrbitTypePageDto } from './dto/orbit-type-page.dto.js';
 import { PublishOrbitTypeDto } from './dto/publish-orbit-type.dto.js';
 import { OrbitMediaStorageService } from './minio.service.js';
+import { OrbitSessionService } from './orbit-session.service.js';
+
+const ORBIT_FEED_SIZE = 100;
+
+type OrbitFeed = {
+  position: number;
+  orbitIds: number[];
+};
 
 @Injectable()
 export class OrbitApiService {
@@ -35,23 +44,43 @@ export class OrbitApiService {
     @InjectRepository(OrbitUser)
     private readonly users: Repository<OrbitUser>,
     private readonly mediaStorage: OrbitMediaStorageService,
+    private readonly sessions: OrbitSessionService,
   ) {}
 
-  async getPublishedList(query: OrbitTypeListQueryDto, currentUserId?: number) {
+  async getPublishedList(
+    query: OrbitTypeListQueryDto,
+    currentUserId?: number,
+  ): Promise<OrbitTypePageDto> {
     const maxHeight = query.maxHeight ?? MAX_ORBIT_TYPE_HEIGHT;
-    const orbitTypes = await this.orbitTypes.find({
+    const { page, limit } = query;
+    const [orbitTypes, total] = await this.orbitTypes.findAndCount({
       where: { status: 'Опубликован', height: LessThanOrEqual(maxHeight) },
       relations: { likes: true },
-      order: { id: 'ASC' },
+      relationLoadStrategy: 'query',
+      order: { height: 'ASC', id: 'ASC' },
+      skip: (page - 1) * limit,
+      take: limit,
     });
 
-    return Promise.all(
+    const data = await Promise.all(
       orbitTypes.map((orbitType) => this.toResponse(orbitType, currentUserId)),
     );
+    return { data, total, page, limit };
   }
 
-  async getFeed(query: OrbitTypeFeedQueryDto, currentUserId?: number) {
-    const orbitType = await this.findPublishedForFeed(query);
+  async getFeed(
+    query: OrbitTypeFeedQueryDto,
+    feedSessionId: string,
+    currentUserId?: number,
+  ) {
+    const sessionOrbit = await this.getSessionOrbit(
+      feedSessionId,
+      query.next ? query.id : undefined,
+    );
+    const orbitType =
+      query.id !== undefined && !query.next
+        ? await this.findPublishedOrbit(query.id)
+        : sessionOrbit;
     if (!orbitType)
       throw new NotFoundException('Опубликованный тип орбиты не найден');
     return this.toResponse(orbitType, currentUserId);
@@ -171,34 +200,70 @@ export class OrbitApiService {
     };
   }
 
-  private async findPublishedForFeed(query: OrbitTypeFeedQueryDto) {
-    if (query.id === undefined) {
-      return this.orbitTypes.findOne({
-        where: { status: 'Опубликован' },
-        relations: { likes: true },
-        order: { id: 'ASC' },
-      });
-    }
-
-    const current = await this.orbitTypes.findOne({
-      where: { id: query.id, status: 'Опубликован' },
+  private findPublishedOrbit(id: number) {
+    return this.orbitTypes.findOne({
+      where: { id, status: 'Опубликован' },
       relations: { likes: true },
     });
-    if (!current) return null;
-    if (!query.next) return current;
+  }
 
-    return (
-      (await this.orbitTypes.findOne({
-        where: { id: MoreThan(current.id), status: 'Опубликован' },
-        relations: { likes: true },
-        order: { id: 'ASC' },
-      })) ??
-      (await this.orbitTypes.findOne({
-        where: { status: 'Опубликован' },
-        relations: { likes: true },
-        order: { id: 'ASC' },
-      }))
-    );
+  private async getSessionOrbit(feedSessionId: string, lastSeenId?: number) {
+    for (;;) {
+      const previous = await this.sessions.getOrbitFeed(feedSessionId);
+      const feed: OrbitFeed = previous
+        ? JSON.parse(previous)
+        : { position: 0, orbitIds: [] };
+      // Repeated or concurrent requests for the same card advance at most once.
+      if (
+        lastSeenId !== undefined &&
+        feed.orbitIds[feed.position] === lastSeenId
+      ) {
+        feed.position++;
+      }
+
+      while (feed.position < feed.orbitIds.length) {
+        const orbit = await this.findPublishedOrbit(
+          feed.orbitIds[feed.position],
+        );
+        if (orbit) {
+          const next = JSON.stringify(feed);
+          if (
+            next === previous ||
+            (await this.sessions.replaceOrbitFeed(
+              feedSessionId,
+              previous,
+              next,
+            ))
+          ) {
+            return orbit;
+          }
+          break;
+        }
+        feed.position++;
+      }
+      if (feed.position < feed.orbitIds.length) continue;
+
+      const sample = this.orbitTypes
+        .createQueryBuilder('orbit')
+        .select('orbit.id', 'id')
+        .where('orbit.status = :status', { status: 'Опубликован' })
+        .orderBy('RANDOM()')
+        .limit(ORBIT_FEED_SIZE);
+      if (feed.orbitIds.length) {
+        sample.addSelect('orbit.id IN (:...previousIds)', 'in_previous_batch');
+        sample.setParameter('previousIds', feed.orbitIds);
+        sample.orderBy('in_previous_batch', 'ASC').addOrderBy('RANDOM()');
+      }
+      const rows = await sample.getRawMany<{ id: number }>();
+      if (!rows.length) return null;
+      const next = JSON.stringify({
+        position: 0,
+        orbitIds: rows.map(({ id }) => id),
+      });
+      if (await this.sessions.replaceOrbitFeed(feedSessionId, previous, next)) {
+        lastSeenId = undefined;
+      }
+    }
   }
 
   private async getById(id: number) {

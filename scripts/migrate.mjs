@@ -45,7 +45,8 @@ try {
     await dataSource.query(
       `UPDATE orbit_types
        SET orbit_image_url = COALESCE(orbit_image_url, $1),
-           orbit_video_url = COALESCE(orbit_video_url, $2)`,
+           orbit_video_url = COALESCE(orbit_video_url, $2)
+       WHERE orbit_image_url IS NULL OR orbit_video_url IS NULL`,
       ['/media/default-orbit.svg', '/media/default-orbit.webm'],
     );
   }

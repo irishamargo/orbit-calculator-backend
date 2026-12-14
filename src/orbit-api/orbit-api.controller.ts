@@ -4,12 +4,14 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   Param,
   ParseIntPipe,
   Post,
   Put,
   Query,
   Req,
+  Res,
   UploadedFiles,
   UseGuards,
   UseInterceptors,
@@ -23,6 +25,8 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
+import type { Response } from 'express';
+import { randomUUID } from 'node:crypto';
 
 import { CreateOrbitTypeDto } from './dto/create-orbit-type.dto.js';
 import { LikeOrbitTypeDto } from './dto/like-orbit-type.dto.js';
@@ -30,6 +34,8 @@ import {
   OrbitTypeFeedQueryDto,
   OrbitTypeListQueryDto,
 } from './dto/orbit-type-feed-query.dto.js';
+import { OrbitTypePageDto } from './dto/orbit-type-page.dto.js';
+import { OrbitTypeResponseDto } from './dto/orbit-type-response.dto.js';
 import { PublishOrbitTypeDto } from './dto/publish-orbit-type.dto.js';
 import {
   OrbitSessionGuard,
@@ -37,6 +43,11 @@ import {
 } from './orbit-session.guard.js';
 import type { OrbitAuthenticatedRequest } from './orbit-session.guard.js';
 import { OrbitApiService } from './orbit-api.service.js';
+import { ORBIT_FEED_TTL_SECONDS } from './orbit-session.service.js';
+
+const ORBIT_FEED_COOKIE = 'orbitFeedSessionId';
+const UUID_V4 =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 type OrbitMediaFiles = {
   image?: Express.Multer.File[];
@@ -55,7 +66,9 @@ export class OrbitApiController {
   })
   @ApiResponse({
     status: 200,
-    description: 'Список доступен гостям; maxHeight задаётся в километрах',
+    type: OrbitTypePageDto,
+    description:
+      'Страница опубликованных орбит. maxHeight задаётся в километрах',
   })
   getPublishedList(
     @Query() query: OrbitTypeListQueryDto,
@@ -65,13 +78,15 @@ export class OrbitApiController {
   }
 
   @Get('feed')
+  @Header('Cache-Control', 'no-store')
   @UseGuards(OptionalOrbitSessionGuard)
   @ApiOperation({
-    summary: 'Получить одну опубликованную орбиту или следующую за указанной',
+    summary: 'Получить орбиту по ID или карточку из сессионной ленты',
   })
   @ApiResponse({
     status: 200,
-    description: 'Гостевой доступ; query: id и next=true',
+    type: OrbitTypeResponseDto,
+    description: 'Гостевой доступ. id с next=true продвигает сессионную ленту',
   })
   @ApiResponse({
     status: 404,
@@ -80,8 +95,26 @@ export class OrbitApiController {
   getFeed(
     @Query() query: OrbitTypeFeedQueryDto,
     @Req() request: OrbitAuthenticatedRequest,
+    @Res({ passthrough: true }) response: Response,
   ) {
-    return this.orbitApiService.getFeed(query, request.orbitUserId);
+    const cookie: unknown = request.cookies?.[ORBIT_FEED_COOKIE];
+    const feedSessionId =
+      typeof cookie === 'string' && UUID_V4.test(cookie)
+        ? cookie
+        : randomUUID();
+
+    response.cookie(ORBIT_FEED_COOKIE, feedSessionId, {
+      httpOnly: true,
+      secure: process.env.SESSION_COOKIE_SECURE === 'true',
+      sameSite: 'lax',
+      path: '/api/orbit-types/feed',
+      maxAge: ORBIT_FEED_TTL_SECONDS * 1000,
+    });
+    return this.orbitApiService.getFeed(
+      query,
+      feedSessionId,
+      request.orbitUserId,
+    );
   }
 
   @Get('draft')

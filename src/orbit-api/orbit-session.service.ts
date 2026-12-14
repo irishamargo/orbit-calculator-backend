@@ -9,6 +9,15 @@ import { Redis } from 'ioredis';
 import { readFileSync } from 'node:fs';
 
 const SESSION_KEY_PREFIX = 'orbit:session:';
+const FEED_KEY_PREFIX = 'orbit:feed:';
+export const ORBIT_FEED_TTL_SECONDS = 3600;
+
+const REPLACE_ORBIT_FEED = `
+  local current = redis.call('GET', KEYS[1]) or ''
+  if current ~= ARGV[1] then return 0 end
+  redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
+  return 1
+`;
 const ACTIVE_SESSION_LOGINS_LUA = readFileSync(
   new URL('./lua/active-session-logins.lua', import.meta.url),
   'utf8',
@@ -42,7 +51,11 @@ export class OrbitSessionService implements OnModuleInit, OnModuleDestroy {
     if (this.redis.status === 'wait') await this.redis.connect();
   }
 
-  async create(sessionId: string, userId: number, login: string): Promise<void> {
+  async create(
+    sessionId: string,
+    userId: number,
+    login: string,
+  ): Promise<void> {
     const sessionKey = `${SESSION_KEY_PREFIX}${sessionId}`;
     const results = await this.redis
       .multi()
@@ -61,6 +74,26 @@ export class OrbitSessionService implements OnModuleInit, OnModuleDestroy {
 
     const userId = Number(value);
     return Number.isSafeInteger(userId) && userId > 0 ? userId : null;
+  }
+
+  getOrbitFeed(feedSessionId: string): Promise<string | null> {
+    return this.redis.get(`${FEED_KEY_PREFIX}${feedSessionId}`);
+  }
+
+  async replaceOrbitFeed(
+    feedSessionId: string,
+    previous: string | null,
+    next: string,
+  ): Promise<boolean> {
+    const result = await this.redis.eval(
+      REPLACE_ORBIT_FEED,
+      1,
+      `${FEED_KEY_PREFIX}${feedSessionId}`,
+      previous ?? '',
+      next,
+      ORBIT_FEED_TTL_SECONDS,
+    );
+    return result === 1;
   }
 
   async destroy(sessionId: string): Promise<void> {

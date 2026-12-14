@@ -16,6 +16,7 @@ import { OrbitUser } from './orbit-user.entity.js';
 export type OrbitTypeStatus = 'Опубликован' | 'Черновик' | 'Удален';
 
 @Entity('orbit_types')
+@Index('idx_orbit_types_status_height_id', ['status', 'height', 'id'])
 @Index('IDX_orbit_types_one_draft_per_creator', ['creatorId'], {
   unique: true,
   where: '"orbit_status" = \'Черновик\'',
